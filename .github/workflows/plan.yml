@@ -1,0 +1,78 @@
+name: plan
+# Issueを読み、要件と設計をコメントする。コードは変更しない。
+on:
+  workflow_call:
+    inputs:
+      model:
+        type: string
+        default: sonnet
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN:
+        required: true
+
+permissions: {}
+
+jobs:
+  design:
+    if: github.actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      result: ${{ steps.claude.outputs.structured_output }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - id: claude
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ github.token }}
+          prompt: |
+            最初にAGENTS.mdがあれば読み、次に関連するコードを読んでください。ファイルは変更しないでください。
+            下のIssueについて、日本語で簡潔な実装計画をMarkdownで作ってください。
+            見出しは「要件」「対象外」「設計」「変更するファイル」「テスト」「未確定の点」とします。
+            要件は、満たしたか判定できる文にしてください。推測は「未確定の点」に書いてください。
+            Issueが大きすぎて1つのPRに収まらない場合は、分割案を示してください。
+
+            # Issue #${{ github.event.issue.number }}: ${{ github.event.issue.title }}
+            ${{ github.event.issue.body }}
+          claude_args: |
+            --model ${{ inputs.model }}
+            --max-turns 30
+            --allowedTools "Read,Glob,Grep"
+            --disallowedTools "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch"
+            --json-schema '{"type":"object","properties":{"plan":{"type":"string"}},"required":["plan"]}'
+
+  comment:
+    needs: design
+    if: always() && needs.design.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      ISSUE: ${{ github.event.issue.number }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - env:
+          RESULT: ${{ needs.design.outputs.result }}
+        run: |
+          plan=$(jq -r '.plan // empty' <<<"${RESULT:-null}")
+          if [ -z "$plan" ]; then
+            gh issue comment "$ISSUE" --body "設計に失敗しました。[実行ログ]($RUN_URL)を確認してください。"
+            exit 1
+          fi
+          # shellcheck disable=SC2016
+          {
+            echo '<!-- ai-dev-hub:plan -->'
+            printf '%s\n\n' "$plan"
+            echo '---'
+            echo 'この内容でよければ `ai:approved` ラベルを付けてください。直す場合はIssue本文を編集し、`ai:plan` を付け直してください。'
+          } > body.md
+          gh issue comment "$ISSUE" --body-file body.md

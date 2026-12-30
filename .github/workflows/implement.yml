@@ -1,0 +1,219 @@
+name: implement
+# 承認済みの計画を実装し、テストに通ったものだけPRにして、別セッションでレビューする。
+# AIが動くジョブには書き込み権限を渡さない。pushとPR作成は、AIを使わないpublishで行う。
+on:
+  workflow_call:
+    inputs:
+      setup_command:
+        description: 依存関係のインストール
+        type: string
+        default: ""
+      test_command:
+        description: 終了コード0で合格とするテスト
+        type: string
+        required: true
+      model:
+        type: string
+        default: sonnet
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN:
+        required: true
+
+permissions: {}
+
+jobs:
+  implement:
+    if: github.actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      plan: ${{ steps.plan.outputs.plan }}
+      summary: ${{ steps.claude.outputs.structured_output }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - id: plan
+        name: 承認された計画を取得
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ github.event.issue.number }}
+        run: |
+          plan=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$ISSUE/comments" |
+            jq -rs 'add | map(select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- ai-dev-hub:plan -->")))) | last | .body // empty')
+          if [ -z "$plan" ]; then
+            echo "::error::計画がありません。先に ai:plan を付けてください。"
+            exit 1
+          fi
+          eof="EOF_$(openssl rand -hex 16)"
+          { echo "plan<<$eof"; echo "$plan"; echo "$eof"; } >> "$GITHUB_OUTPUT"
+
+      - name: セットアップ
+        if: inputs.setup_command != ''
+        env:
+          COMMAND: ${{ inputs.setup_command }}
+        run: bash -eo pipefail -c "$COMMAND"
+
+      - id: settings
+        name: 実行を許可するコマンドをテストだけに絞る
+        env:
+          TEST: ${{ inputs.test_command }}
+        run: |
+          jq -nc --arg t "Bash($TEST)" \
+            '{permissions:{allow:["Read","Glob","Grep","Edit","Write",$t],deny:["Edit(.github/**)","Write(.github/**)","WebFetch","WebSearch"]}}' |
+            sed 's/^/json=/' >> "$GITHUB_OUTPUT"
+
+      - id: claude
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ github.token }}
+          settings: ${{ steps.settings.outputs.json }}
+          prompt: |
+            最初にAGENTS.mdがあれば読んでください。下の承認済みの計画だけを実装し、テストも追加してください。
+            - 計画にない変更や、不要なファイルの追加はしない。
+            - 既存のテストを、通すために削除したり弱めたりしない。
+            - .github/ は変更しない。コミット、push、PR作成はしない（後の工程が行う）。
+            - 実行できるコマンドは次のテストだけ: ${{ inputs.test_command }}
+            - 仕様や現在の状況が変わった場合は、AGENTS.mdの該当箇所を更新する。
+            最後に、変更点と残った懸念を日本語で簡潔にまとめてください。
+
+            # 承認済みの計画（Issue #${{ github.event.issue.number }}）
+            ${{ steps.plan.outputs.plan }}
+          claude_args: |
+            --model ${{ inputs.model }}
+            --max-turns 80
+            --json-schema '{"type":"object","properties":{"summary":{"type":"string"}},"required":["summary"]}'
+
+      - name: 差分を保存
+        run: |
+          git add -A
+          if git diff --cached --quiet; then
+            echo "::error::変更がありませんでした。"
+            exit 1
+          fi
+          if ! git diff --cached --quiet -- .github; then
+            echo "::error::.github/ が変更されたため止めました。"
+            exit 1
+          fi
+          git diff --cached --binary > "$RUNNER_TEMP/change.patch"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: change
+          path: ${{ runner.temp }}/change.patch
+          retention-days: 7
+
+      - name: テスト（合否はこの終了コードで決める）
+        env:
+          COMMAND: ${{ inputs.test_command }}
+        run: bash -eo pipefail -c "$COMMAND"
+
+  publish:
+    needs: implement
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      pr: ${{ steps.pr.outputs.number }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v4
+        with:
+          name: change
+          path: ${{ runner.temp }}
+      - id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ github.event.issue.number }}
+          TITLE: ${{ github.event.issue.title }}
+          BASE: ${{ github.event.repository.default_branch }}
+          SUMMARY: ${{ needs.implement.outputs.summary }}
+        run: |
+          branch="ai/issue-$ISSUE-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch -c "$branch"
+          git apply --index "$RUNNER_TEMP/change.patch"
+          git commit -m "$TITLE (#$ISSUE)"
+          git push origin "$branch"
+          {
+            jq -r '.summary // "（要約なし）"' <<<"${SUMMARY:-null}"
+            printf '\nテスト: 合格\n\nCloses #%s\n' "$ISSUE"
+          } > "$RUNNER_TEMP/body.md"
+          url=$(gh pr create --base "$BASE" --head "$branch" --title "$TITLE" --body-file "$RUNNER_TEMP/body.md")
+          echo "number=${url##*/}" >> "$GITHUB_OUTPUT"
+
+  review:
+    needs: [implement, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      result: ${{ steps.claude.outputs.structured_output }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: change
+      - run: git apply change.patch
+      - id: claude
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ github.token }}
+          prompt: |
+            あなたは実装に関わっていないレビュー担当です。ファイルは変更しないでください。
+            AGENTS.mdがあれば読み、change.patch（今回の差分。適用済み）を、下の計画と周辺のコードに照らして確認してください。
+            要件漏れ、バグ、セキュリティ、テスト不足を探し、コードで根拠を確かめられたものだけを挙げてください。
+            好みの問題は挙げないでください。問題がなければfindingsを空にしてください。日本語で書いてください。
+
+            # 計画
+            ${{ needs.implement.outputs.plan }}
+          claude_args: |
+            --model ${{ inputs.model }}
+            --max-turns 30
+            --allowedTools "Read,Glob,Grep"
+            --disallowedTools "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch"
+            --json-schema '{"type":"object","properties":{"findings":{"type":"array","items":{"type":"object","properties":{"severity":{"enum":["high","medium","low"]},"file":{"type":"string"},"line":{"type":"integer"},"problem":{"type":"string"},"evidence":{"type":"string"}},"required":["severity","file","problem","evidence"]}}},"required":["findings"]}'
+
+  report:
+    needs: [implement, publish, review]
+    if: always() && needs.implement.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: レビュー結果をPRに書く
+        if: needs.publish.result == 'success'
+        env:
+          PR: ${{ needs.publish.outputs.pr }}
+          RESULT: ${{ needs.review.outputs.result }}
+        run: |
+          jq -r --arg run "$RUN_URL" '
+            if . == null then "AIレビューに失敗しました。[実行ログ](\($run))を確認してください。"
+            elif (.findings | length) == 0 then "## AIレビュー\n\n指摘はありません。マージ前に差分を確認してください。"
+            else "## AIレビュー\n\n" + ([.findings | sort_by({"high":0,"medium":1,"low":2}[.severity])[]
+              | "- **\(.severity)** `\(.file)\(if .line then ":\(.line)" else "" end)` \(.problem)\n  - 根拠: \(.evidence)"] | join("\n"))
+            end' <<<"${RESULT:-null}" > body.md
+          gh pr comment "$PR" --body-file body.md
+      - name: 失敗をIssueに書く
+        if: needs.publish.result != 'success'
+        env:
+          ISSUE: ${{ github.event.issue.number }}
+        run: |
+          gh issue comment "$ISSUE" --body "PRを作れませんでした。[実行ログ]($RUN_URL)を確認してください。差分ができていれば、ログのArtifactsに7日間残ります。"
