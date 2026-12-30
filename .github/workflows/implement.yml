@@ -109,6 +109,13 @@ jobs:
             --max-turns 80
             --json-schema '{"type":"object","properties":{"summary":{"type":"string"}},"required":["summary"]}'
 
+      - name: Claudeが止まった理由を表示
+        if: failure() && steps.claude.outputs.execution_file != ''
+        env:
+          LOG: ${{ steps.claude.outputs.execution_file }}
+        run: |
+          reason=$(jq -r '[.[]? | select(.type == "result" and .is_error == true) | .result // empty][-1] // empty' "$LOG" | tr '\r\n' '  ' | cut -c1-300)
+          if [ -n "$reason" ]; then echo "::error::Claudeの応答: $reason"; fi
       - name: 差分を検査して保存
         env:
           TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -242,6 +249,13 @@ jobs:
             --allowedTools "Read,Glob,Grep"
             --disallowedTools "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch"
             --json-schema '{"type":"object","properties":{"findings":{"type":"array","items":{"type":"object","properties":{"severity":{"enum":["high","medium","low"]},"file":{"type":"string"},"line":{"type":"integer"},"problem":{"type":"string"},"evidence":{"type":"string"}},"required":["severity","file","problem","evidence"]}}},"required":["findings"]}'
+      - name: Claudeが止まった理由を表示
+        if: failure() && steps.claude.outputs.execution_file != ''
+        env:
+          LOG: ${{ steps.claude.outputs.execution_file }}
+        run: |
+          reason=$(jq -r '[.[]? | select(.type == "result" and .is_error == true) | .result // empty][-1] // empty' "$LOG" | tr '\r\n' '  ' | cut -c1-300)
+          if [ -n "$reason" ]; then echo "::error::Claudeの応答: $reason"; fi
 
   report:
     needs: [implement, test, publish, review]
