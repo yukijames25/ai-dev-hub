@@ -9,7 +9,7 @@ IssueにラベルをつけるとAIが設計・実装・レビューを進める�
 
 ## 開発リポジトリの設定（リポジトリごと）
 
-1. `templates/ai-dev.yml`を`.github/workflows/ai-dev.yml`に置き、`setup_command`と`test_command`を書き換える
+1. `templates/ai-dev.yml`を`.github/workflows/ai-dev.yml`に置き、`setup_command`と`test_command`を書き換える。テストが長い場合は、AIが作業中に使う短いものを`ai_test_command`で指定する
 2. `templates/AGENTS.md`をルートに置いて埋める
 3. PCで`claude setup-token`を実行し、出たトークンをSettings → Secrets and variables → Actionsに`CLAUDE_CODE_OAUTH_TOKEN`として登録する
 4. Settings → Actions → General → Workflow permissions で、Actionsによるプルリクエストの作成を許可する
