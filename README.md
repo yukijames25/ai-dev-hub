@@ -7,10 +7,6 @@ IssueにラベルをつけるとAIが設計・実装・レビューを進める�
 3. 別セッションのClaudeがPRにレビューをコメント
 4. 人が確認してマージ
 
-## このリポジトリの設定（1回だけ）
-
-Settings → Actions → General → Access で、自分の他のリポジトリからの利用を許可する。
-
 ## 開発リポジトリの設定（リポジトリごと）
 
 1. `templates/ai-dev.yml`を`.github/workflows/ai-dev.yml`に置き、`setup_command`と`test_command`を書き換える
@@ -21,6 +17,6 @@ Settings → Actions → General → Access で、自分の他のリポジトリ
 
 ## 制限
 
-- このリポジトリがPrivateの間は、Publicリポジトリから呼び出せない
-- Claudeの利用枠とGitHub Actionsの実行時間を消費する
+- Claudeの利用枠を消費する。Privateの開発リポジトリでは、そのGitHub Actionsの無料枠も消費する
+- 他の人が書いたIssueは、AIへの不正な指示が含まれていないか読んでからラベルを付ける
 - AIが作ったPRでは、`pull_request`で動く他のワークフローが自動では始まらない
