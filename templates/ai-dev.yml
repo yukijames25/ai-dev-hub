@@ -1,0 +1,31 @@
+# 開発リポジトリの .github/workflows/ai-dev.yml に置く
+name: ai-dev
+on:
+  issues:
+    types: [labeled]
+
+concurrency:
+  group: ai-dev-${{ github.event.issue.number }}-${{ github.event.label.name }}
+
+jobs:
+  plan:
+    if: github.event.label.name == 'ai:plan'
+    permissions:
+      contents: read
+      issues: write
+    uses: yukijames25/ai-dev-hub/.github/workflows/plan.yml@main
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+
+  implement:
+    if: github.event.label.name == 'ai:approved'
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    uses: yukijames25/ai-dev-hub/.github/workflows/implement.yml@main
+    with:
+      setup_command: npm ci   # リポジトリに合わせて変更
+      test_command: npm test  # リポジトリに合わせて変更
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
