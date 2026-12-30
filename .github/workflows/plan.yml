@@ -60,6 +60,13 @@ jobs:
             --allowedTools "Read,Glob,Grep"
             --disallowedTools "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch"
             --json-schema '{"type":"object","properties":{"plan":{"type":"string"}},"required":["plan"]}'
+      - name: Claudeが止まった理由を表示
+        if: failure() && steps.claude.outputs.execution_file != ''
+        env:
+          LOG: ${{ steps.claude.outputs.execution_file }}
+        run: |
+          reason=$(jq -r '[.[]? | select(.type == "result" and .is_error == true) | .result // empty][-1] // empty' "$LOG" | tr '\r\n' '  ' | cut -c1-300)
+          if [ -n "$reason" ]; then echo "::error::Claudeの応答: $reason"; fi
 
   comment:
     needs: design
